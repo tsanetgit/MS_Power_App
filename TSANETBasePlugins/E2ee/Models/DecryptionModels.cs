@@ -17,6 +17,7 @@ namespace TSANETBasePlugins.E2ee
     {
         public bool IsVerified { get; set; }
         public DecryptStatus Status { get; set; }
+        public string ErrorDetail { get; set; }
 
         /// <summary>Plaintext payload; null unless verified.</summary>
         public string PayloadJson { get; set; }

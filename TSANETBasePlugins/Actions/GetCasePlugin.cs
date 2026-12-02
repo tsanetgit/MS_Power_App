@@ -29,14 +29,15 @@ public class GetCasePlugin : IPlugin
                 // Call the GetCaseU method
                 ApiResponse response = integrationPlugin.GetCase(caseToken, accessToken).Result;
 
-                // Use the UpdateCasePlugin to process the response
-                var commonCasePlugin = new CommonCasePlugin();
-                var caseResponseJson = commonCasePlugin.ProcessCaseResponse(service, tracingService, response.Content, null, integrationPlugin, accessToken, serviceProvider);
+                var caseResponseJson = response.Content;
+                if (!response.IsError)
+                {
+                    var commonCasePlugin = new CommonCasePlugin();
+                    caseResponseJson = commonCasePlugin.ProcessCaseResponse(service, tracingService, response.Content, null, integrationPlugin, accessToken, serviceProvider, caseToken);
+                }
 
-                // Set the output parameter
-                context.OutputParameters["IsError"] = response.IsError;
-                // Return the raw JSON response to the context output parameters
-                context.OutputParameters["GetCaseResponse"] = caseResponseJson;
+                context.OutputParameters["IsError"] = response.IsError || caseResponseJson == null;
+                context.OutputParameters["GetCaseResponse"] = caseResponseJson ?? CommonCasePlugin.VerificationFailureResponse;
             }
             else
             {

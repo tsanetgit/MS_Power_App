@@ -154,12 +154,11 @@ public class CasePatchCollaborationRequestPlugin : IPlugin
             }
             else
             {
-                entity["ap_formjson"] = response.Content;
-                tracingService.Trace("PatchCollaborationRequestPlugin: Successfully updated case form");
-
                 CommonCasePlugin commonCasePlugin = new CommonCasePlugin();
-                commonCasePlugin.ProcessCaseResponse(service, tracingService, response.Content, entity.Id, commonIntegration, accessToken, serviceProvider);
+                string verifiedResponse = commonCasePlugin.ProcessCaseResponse(service, tracingService, response.Content, entity.Id, commonIntegration, accessToken, serviceProvider, caseToken);
+                if (verifiedResponse == null) return;
 
+                entity["ap_formjson"] = verifiedResponse;
                 tracingService.Trace("PatchCollaborationRequestPlugin: Successfully updated collaboration request");
             }
         }

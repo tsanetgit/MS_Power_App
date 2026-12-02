@@ -100,9 +100,19 @@ namespace TSANETBasePlugins.E2ee
                 var manifestNames = new HashSet<string>(claims.Fields.Select(f => f.Name));
                 if (manifestNames.Count != claims.Fields.Count || !payloadNames.SetEquals(manifestNames))
                 {
+                    string missingFromResponse = string.Join(", ", manifestNames.Except(payloadNames).OrderBy(n => n));
+                    string unexpectedInResponse = string.Join(", ", payloadNames.Except(manifestNames).OrderBy(n => n));
+                    string duplicateManifestFields = string.Join(", ", claims.Fields
+                        .GroupBy(f => f.Name)
+                        .Where(group => group.Count() > 1)
+                        .Select(group => group.Key)
+                        .OrderBy(n => n));
+                    string detail = "Fields missing from response: [" + missingFromResponse
+                        + "]; fields not listed in manifest: [" + unexpectedInResponse
+                        + "]; duplicate manifest fields: [" + duplicateManifestFields + "]";
                     E2eeUtil.Trace(_tracing, "Decrypt: field set mismatch. payload=[" + string.Join(", ", payloadNames.OrderBy(n => n))
                         + "] manifest=[" + string.Join(", ", claims.Fields.Select(f => f.Name).OrderBy(n => n)) + "]");
-                    return Fail(DecryptStatus.FieldSetMismatch, claims, manifestDigest);
+                    return Fail(DecryptStatus.FieldSetMismatch, claims, manifestDigest, detail);
                 }
                 E2eeUtil.Trace(_tracing, "Decrypt: field set matches (" + fields.Count + ")");
 
@@ -165,12 +175,14 @@ namespace TSANETBasePlugins.E2ee
             return new DecryptResult { IsVerified = false, Status = status, PayloadJson = null };
         }
 
-        private static DecryptResult Fail(DecryptStatus status, ManifestClaims claims, string manifestDigest)
+        private static DecryptResult Fail(DecryptStatus status, ManifestClaims claims, string manifestDigest,
+            string errorDetail = null)
         {
             return new DecryptResult
             {
                 IsVerified = false,
                 Status = status,
+                ErrorDetail = errorDetail,
                 PayloadJson = null,
                 Jti = claims.Jti,
                 Iat = claims.Iat,

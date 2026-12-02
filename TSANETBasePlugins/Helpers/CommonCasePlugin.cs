@@ -8,7 +8,9 @@ using System.Linq;
 
 public class CommonCasePlugin
 {
-    public string ProcessCaseResponse(IOrganizationService service, ITracingService tracingService, string caseResponseJson, Guid? tsanetcaseId, CommonIntegrationPlugin integrationPlugin, string accessToken, IServiceProvider serviceProvider = null)
+    public const string VerificationFailureResponse = "{\"message\":\"The response could not be verified or decrypted. See the TSANET log for details.\"}";
+
+    public string ProcessCaseResponse(IOrganizationService service, ITracingService tracingService, string caseResponseJson, Guid? tsanetcaseId, CommonIntegrationPlugin integrationPlugin, string accessToken, IServiceProvider serviceProvider = null, string caseToken = null)
     {
         try
         {
@@ -17,7 +19,8 @@ public class CommonCasePlugin
 
             if (serviceProvider != null)
             {
-                caseResponseJson = TSANETBasePlugins.E2ee.E2eeCaseDecryption.Decrypt(serviceProvider, caseResponseJson);
+                caseResponseJson = TSANETBasePlugins.E2ee.E2eeCaseDecryption.Decrypt(serviceProvider, caseResponseJson, caseToken: caseToken);
+                if (caseResponseJson == null) return null;
             }
 
             // Deserialize the case response JSON

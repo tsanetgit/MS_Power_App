@@ -44,9 +44,25 @@ public class PostCasePlugin : IPlugin
             var commonCasePlugin = new CommonCasePlugin();
             caseResponseJson = commonCasePlugin.ProcessCaseResponse(service, tracingService, caseResponseJson, new Guid(caseID), commonIntegration, accessToken, serviceProvider);
 
-            tracingService.Trace("Case data processed successfully");
+            if (caseResponseJson == null)
+            {
+                context.OutputParameters["IsError"] = true;
+                caseResponseJson = CommonCasePlugin.VerificationFailureResponse;
+            }
+            else
+            {
+                tracingService.Trace("Case data processed successfully");
+            }
         }
-        // Return the raw JSON response to the context output parameters
+        else if (!response.IsError)
+        {
+            caseResponseJson = E2eeCaseDecryption.Decrypt(serviceProvider, caseResponseJson);
+            if (caseResponseJson == null)
+            {
+                context.OutputParameters["IsError"] = true;
+                caseResponseJson = CommonCasePlugin.VerificationFailureResponse;
+            }
+        }
         context.OutputParameters["PostCaseResponse"] = caseResponseJson;
 
 

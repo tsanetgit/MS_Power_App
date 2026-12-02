@@ -50,14 +50,23 @@ public class RefreshCasePlugin : IPlugin
 
                     // Use the UpdateCasePlugin to process the response
                     var commonCasePlugin = new CommonCasePlugin();
-                    caseResponseJson = commonCasePlugin.ProcessCaseResponse(service, tracingService, caseResponseJson, targetRef.Id, integrationPlugin, accessToken, serviceProvider);
+                    caseResponseJson = commonCasePlugin.ProcessCaseResponse(service, tracingService, caseResponseJson, targetRef.Id, integrationPlugin, accessToken, serviceProvider, caseToken);
 
-                    tracingService.Trace("Case data processed successfully");
-                    context.OutputParameters["Success"] = true;
-                    context.OutputParameters["Message"] = "Case refreshed successfully";
+                    if (caseResponseJson == null)
+                    {
+                        context.OutputParameters["IsError"] = true;
+                        context.OutputParameters["Success"] = false;
+                        context.OutputParameters["Message"] = "The response could not be verified or decrypted. See the TSANET log for details.";
+                        caseResponseJson = CommonCasePlugin.VerificationFailureResponse;
+                    }
+                    else
+                    {
+                        tracingService.Trace("Case data processed successfully");
+                        context.OutputParameters["Success"] = true;
+                        context.OutputParameters["Message"] = "Case refreshed successfully";
+                    }
                 }
 
-                // Return the raw JSON response to the context output parameters
                 context.OutputParameters["CaseResponse"] = caseResponseJson;
             }
             else

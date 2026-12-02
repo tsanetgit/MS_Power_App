@@ -131,6 +131,116 @@ namespace TSANETBasePlugins.Tests
             Assert.IsNull(service.RecipientConditions);
         }
 
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void VerificationFailure_LogsOriginalCaseAndStopsProcessing(bool failedNote)
+        {
+            var service = new SettingsService();
+            string padding = new string('x', 3000);
+            string json = failedNote
+                ? "{\"token\":\"case-token\",\"submitterCaseNumber\":\"S-1\",\"padding\":\"" + padding + "\",\"caseNotes\":[{\"encrypted\":true,\"manifest\":\"signed\"}]}"
+                : "{\"token\":\"case-token\",\"submitterCaseNumber\":\"S-1\",\"padding\":\"" + padding + "\",\"encrypted\":true,\"manifest\":\"signed\"}";
+            int calls = 0;
+
+            string result = E2eeCaseDecryption.DecryptAndLog(new Services(service), json,
+                PayloadType.CollaborationRequest, null, "case-token", (type, payload, reference) =>
+                {
+                    calls++;
+                    Assert.AreEqual(failedNote ? PayloadType.Note : PayloadType.CollaborationRequest, type);
+                    return new DecryptResult { IsVerified = false, Status = DecryptStatus.SignatureInvalid };
+                });
+
+            Assert.IsNull(result);
+            Assert.AreEqual(1, calls);
+            Assert.AreEqual(1, service.Created.Count);
+            Entity log = service.Created[0];
+            Assert.AreEqual("ap_tsanetlog", log.LogicalName);
+            Assert.AreEqual("Verification failed", log.GetAttributeValue<string>("ap_name"));
+            StringAssert.Contains(log.GetAttributeValue<string>("ap_log"), "Case Token: case-token");
+            StringAssert.Contains(log.GetAttributeValue<string>("ap_log"), "SignatureInvalid");
+            StringAssert.Contains(log.GetAttributeValue<string>("ap_log"), json);
+        }
+
+        [TestMethod]
+        public void VerificationFailure_StandaloneNoteUsesParentToken()
+        {
+            var service = new SettingsService();
+            const string json = "{\"encrypted\":true,\"manifest\":\"signed\"}";
+            string result = E2eeCaseDecryption.DecryptAndLog(new Services(service), json, PayloadType.Note,
+                "S-1", "parent-token", (type, payload, reference) =>
+                    new DecryptResult { IsVerified = false, Status = DecryptStatus.FingerprintMismatch });
+
+            Assert.IsNull(result);
+            Assert.AreEqual("Verification failed", service.Created.Single().GetAttributeValue<string>("ap_name"));
+            StringAssert.Contains(service.Created.Single().GetAttributeValue<string>("ap_log"), "Case Token: parent-token");
+            StringAssert.Contains(service.Created.Single().GetAttributeValue<string>("ap_log"), "FingerprintMismatch");
+            StringAssert.Contains(service.Created.Single().GetAttributeValue<string>("ap_log"), json);
+        }
+
+        [TestMethod]
+        public void VerificationFailure_LogsRejectionFailureDetails()
+        {
+            var service = new SettingsService();
+            const string json = "{\"submitterCaseNumber\":\"S-1\",\"encrypted\":true,\"manifest\":\"signed\"}";
+            string result = E2eeCaseDecryption.DecryptAndLog(new Services(service), json,
+                PayloadType.CollaborationRequest, null, "case-token", (type, payload, reference) =>
+                    new DecryptResult
+                    {
+                        IsVerified = false,
+                        Status = DecryptStatus.SignatureInvalid,
+                        ErrorDetail = "Failed to send collaboration request rejection: unavailable"
+                    });
+
+            Assert.IsNull(result);
+            StringAssert.Contains(service.Created.Single().GetAttributeValue<string>("ap_log"),
+                "Failed to send collaboration request rejection: unavailable");
+        }
+
+        [TestMethod]
+        public void VerificationFailure_LogsFieldSetDifference()
+        {
+            var service = new SettingsService();
+            const string json = "{\"submitterCaseNumber\":\"S-1\",\"encrypted\":true,\"manifest\":\"signed\"}";
+            const string detail = "Fields missing from response: [problemDescription]; fields not listed in manifest: []; duplicate manifest fields: []";
+
+            string result = E2eeCaseDecryption.DecryptAndLog(new Services(service), json,
+                PayloadType.CollaborationRequest, null, "case-token", (type, payload, reference) =>
+                    new DecryptResult
+                    {
+                        IsVerified = false,
+                        Status = DecryptStatus.FieldSetMismatch,
+                        ErrorDetail = detail
+                    });
+
+            Assert.IsNull(result);
+            StringAssert.Contains(service.Created.Single().GetAttributeValue<string>("ap_log"), detail);
+        }
+
+        [TestMethod]
+        public void VerifiedResponse_IsReturnedWithoutLog()
+        {
+            var service = new SettingsService();
+            const string json = "{\"submitterCaseNumber\":\"S-1\",\"encrypted\":true,\"manifest\":\"signed\"}";
+            const string plaintext = "{\"submitterCaseNumber\":\"S-1\",\"summary\":\"verified\"}";
+            string result = E2eeCaseDecryption.DecryptAndLog(new Services(service), json,
+                PayloadType.CollaborationRequest, null, "case-token", (type, payload, reference) =>
+                    new DecryptResult { IsVerified = true, PayloadJson = plaintext });
+
+            Assert.AreEqual(plaintext, result);
+            Assert.AreEqual(0, service.Created.Count);
+        }
+
+        [TestMethod]
+        public void VerificationFailure_LogCreationFailureIsNotSuppressed()
+        {
+            var service = new SettingsService { FailCreate = true };
+            const string json = "{\"encrypted\":true,\"manifest\":\"signed\"}";
+            Assert.ThrowsException<InvalidOperationException>(() => E2eeCaseDecryption.DecryptAndLog(
+                new Services(service), json, PayloadType.Note, "S-1", "case-token", (type, payload, reference) =>
+                    new DecryptResult { IsVerified = false, Status = DecryptStatus.SignatureInvalid }));
+        }
+
         private sealed class Services : IServiceProvider, IOrganizationServiceFactory
         {
             private readonly IOrganizationService service;
@@ -171,7 +281,9 @@ namespace TSANETBasePlugins.Tests
         private sealed class SettingsService : IOrganizationService
         {
             private readonly List<Entity> settings = new List<Entity>();
+            public readonly List<Entity> Created = new List<Entity>();
             public string[] RecipientConditions;
+            public bool FailCreate;
 
             public void Add(string name, string value, string uri)
             {
@@ -194,7 +306,12 @@ namespace TSANETBasePlugins.Tests
                 return new EntityCollection(settings.Where(s => s.GetAttributeValue<string>("ap_name") == name &&
                     (value == null || s.GetAttributeValue<string>("ap_value") == value)).Take(1).ToList());
             }
-            public Guid Create(Entity entity) { throw new NotSupportedException(); }
+            public Guid Create(Entity entity)
+            {
+                if (FailCreate) throw new InvalidOperationException("Log creation failed");
+                Created.Add(entity);
+                return Guid.NewGuid();
+            }
             public Entity Retrieve(string entityName, Guid id, ColumnSet columnSet) { throw new NotSupportedException(); }
             public void Update(Entity entity) { throw new NotSupportedException(); }
             public void Delete(string entityName, Guid id) { throw new NotSupportedException(); }

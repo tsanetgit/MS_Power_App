@@ -418,6 +418,8 @@ namespace TSANETBasePlugins.Tests
             DecryptResult dec = _bob.Decryptor().Decrypt(PayloadType.CollaborationRequest, p.ToString(), BobCtx());
 
             AssertFailed(dec, DecryptStatus.FieldSetMismatch);
+            StringAssert.Contains(dec.ErrorDetail, "Fields missing from response: [problemDescription]");
+            StringAssert.Contains(dec.ErrorDetail, "fields not listed in manifest: []");
         }
 
         [TestMethod]

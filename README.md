@@ -40,8 +40,16 @@ Every item in a collaboration response's `caseNotes` array is independently
 verified and decrypted before being returned or saved.
 Encrypted notes are processed even when the parent is plaintext; mixed arrays
 and notes from either participant are supported. Plaintext notes remain unchanged.
-A missing/invalid manifest or failed verification rejects the response before
-case/note persistence. Decrypted payload content is not written to tracing.
+A failed verification or decryption stops response processing and creates an
+`ap_tsanetlog` record named `Verification failed`; its `ap_log` contains the case
+token, error and original response JSON. The log may contain sensitive response data and should
+be accessible only to authorized users. Invalid envelopes and configuration errors
+still fail the operation. Decrypted payload content is not written to tracing.
+
+Deploy the updated base solution's `ap_log` column (maximum length 1,048,576)
+before deploying the plugin. Log creation failures are reported rather than silently
+ignored; logs created inside a Dataverse transaction are rolled back if that
+transaction later fails.
 
 Configuration reads use the SYSTEM-context service, which requires an enabled
 SYSTEM user with `accessmode` 3. Encryption uses the existing `encryptedRecipient`,

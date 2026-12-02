@@ -13,20 +13,42 @@ namespace TSANETBasePlugins.E2ee
     /// </summary>
     public static class E2eeCaseDecryption
     {
-        /// <summary>Verifies a case or standalone note, including independently signed caseNotes.</summary>
+        /// <summary>Verifies a case or standalone note, returning null when verification fails and is logged.</summary>
         public static string Decrypt(IServiceProvider serviceProvider, string payloadJson,
-            PayloadType type = PayloadType.CollaborationRequest, string expectedRef = null)
+            PayloadType type = PayloadType.CollaborationRequest, string expectedRef = null, string caseToken = null)
         {
             bool rejectOnVerificationFailure = type == PayloadType.CollaborationRequest;
-            string caseToken = rejectOnVerificationFailure
-                ? E2eeUtil.StringOrNull(E2eeUtil.ParseObject(payloadJson, "Response")["token"])
-                : null;
-            return Decrypt(payloadJson, type, expectedRef,
+            if (string.IsNullOrWhiteSpace(caseToken) && rejectOnVerificationFailure)
+            {
+                caseToken = E2eeUtil.StringOrNull(E2eeUtil.ParseObject(payloadJson, "Response")["token"]);
+            }
+            return DecryptAndLog(serviceProvider, payloadJson, type, expectedRef, caseToken,
                 (payloadType, json, reference) => DecryptPayload(
                     serviceProvider, payloadType, json, reference, caseToken, rejectOnVerificationFailure));
         }
 
-        /// <summary>Processes the response shape with a verifier that returns plaintext or throws.</summary>
+        /// <summary>Processes a response and logs a failed verification without returning unverified data.</summary>
+        public static string DecryptAndLog(IServiceProvider serviceProvider, string payloadJson, PayloadType type,
+            string expectedRef, string caseToken, Func<PayloadType, string, string, DecryptResult> decryptPayload)
+        {
+            if (decryptPayload == null) throw new ArgumentNullException(nameof(decryptPayload));
+            return Decrypt(payloadJson, type, expectedRef, (payloadType, json, reference) =>
+            {
+                DecryptResult result = decryptPayload(payloadType, json, reference);
+                if (result.IsVerified) return result.PayloadJson;
+
+                string message = "Encrypted " + payloadType + " response could not be verified/decrypted: " + result.Status;
+                if (!string.IsNullOrEmpty(result.ErrorDetail)) message += ". " + result.ErrorDetail;
+                var tracing = (ITracingService)serviceProvider.GetService(typeof(ITracingService));
+                var factory = (IOrganizationServiceFactory)serviceProvider.GetService(typeof(IOrganizationServiceFactory));
+                IOrganizationService service = CommonIntegrationPlugin.CreateSystemContextService(factory);
+                new CommonCasePlugin().LogError(service, tracing, "Verification failed", null,
+                    "Case Token: " + caseToken + Environment.NewLine + "Error: " + message + Environment.NewLine + "Response: " + payloadJson);
+                return null;
+            });
+        }
+
+        /// <summary>Processes the response shape with a verifier that returns plaintext, null on failure, or throws.</summary>
         public static string Decrypt(string payloadJson, PayloadType type, string expectedRef,
             Func<PayloadType, string, string, string> decryptPayload)
         {
@@ -39,7 +61,9 @@ namespace TSANETBasePlugins.E2ee
             if (RequiresDecryption(payload))
             {
                 E2eeUtil.RequireValue(reference, "Parent submitterCaseNumber");
-                payload = E2eeUtil.ParseObject(decryptPayload(type, payloadJson, reference), "Decrypted response");
+                string decrypted = decryptPayload(type, payloadJson, reference);
+                if (decrypted == null) return null;
+                payload = E2eeUtil.ParseObject(decrypted, "Decrypted response");
                 changed = true;
             }
 
@@ -56,8 +80,9 @@ namespace TSANETBasePlugins.E2ee
                         if (note == null) throw new InvalidPluginExecutionException("caseNotes items must be objects.");
                         if (!RequiresDecryption(note)) continue;
                         E2eeUtil.RequireValue(reference, "Parent submitterCaseNumber");
-                        notes[i] = E2eeUtil.ParseObject(
-                            decryptPayload(PayloadType.Note, E2eeUtil.Serialize(note), reference), "Decrypted note");
+                        string decrypted = decryptPayload(PayloadType.Note, E2eeUtil.Serialize(note), reference);
+                        if (decrypted == null) return null;
+                        notes[i] = E2eeUtil.ParseObject(decrypted, "Decrypted note");
                         changed = true;
                     }
                 }
@@ -87,7 +112,7 @@ namespace TSANETBasePlugins.E2ee
             return false;
         }
 
-        private static string DecryptPayload(IServiceProvider serviceProvider, PayloadType type, string payloadJson,
+        private static DecryptResult DecryptPayload(IServiceProvider serviceProvider, PayloadType type, string payloadJson,
             string reference, string caseToken, bool rejectOnVerificationFailure)
         {
             var tracing = (ITracingService)serviceProvider.GetService(typeof(ITracingService));
@@ -150,15 +175,12 @@ namespace TSANETBasePlugins.E2ee
                     }
                     catch (Exception ex)
                     {
-                        E2eeUtil.Trace(tracing, "Failed to send collaboration request rejection: " + ex.Message);
-                        throw new InvalidPluginExecutionException(
-                            "Encrypted " + type + " response could not be verified/decrypted: " + result.Status
-                            + ". Failed to send collaboration request rejection: " + ex.Message, ex);
+                        result.ErrorDetail = "Failed to send collaboration request rejection: " + ex.Message;
+                        E2eeUtil.Trace(tracing, result.ErrorDetail);
                     }
                 }
-                throw new InvalidPluginExecutionException("Encrypted " + type + " response could not be verified/decrypted: " + result.Status);
             }
-            return result.PayloadJson;
+            return result;
         }
 
         private static void RejectUnverifiedCollaborationRequest(IServiceProvider serviceProvider, string caseToken)

@@ -4,6 +4,7 @@ using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using TSANETBasePlugins.E2ee;
 
 public class PostCaseResponseOnCreatePlugin : IPlugin
 {
@@ -107,7 +108,10 @@ public class PostCaseResponseOnCreatePlugin : IPlugin
                     }
                     else
                     {
-                        var caseResponse = JsonConvert.DeserializeObject<Case>(response.Content);
+                        string verifiedResponse = E2eeCaseDecryption.Decrypt(serviceProvider, response.Content, caseToken: caseToken);
+                        if (verifiedResponse == null) return;
+
+                        var caseResponse = JsonConvert.DeserializeObject<Case>(verifiedResponse);
                         // Get the response with the highest id
                         var lastCaseResp = caseResponse.CaseResponses.OrderByDescending(caseResp => caseResp.Id).FirstOrDefault();
 
@@ -122,9 +126,8 @@ public class PostCaseResponseOnCreatePlugin : IPlugin
                             service.Update(tsanetcase);
                         }
 
-                        // Use the UpdateCasePlugin to process the response
                         var commonCasePlugin = new CommonCasePlugin();
-                        commonCasePlugin.ProcessCaseResponse(service, tracingService, response.Content, tsanetcaseRef.Id, commonIntegration, accessToken, serviceProvider);
+                        commonCasePlugin.ProcessCaseResponse(service, tracingService, verifiedResponse, tsanetcaseRef.Id, commonIntegration, accessToken);
                     }
                 }
             }

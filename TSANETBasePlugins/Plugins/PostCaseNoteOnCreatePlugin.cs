@@ -106,7 +106,8 @@ public class PostCaseNoteOnCreatePlugin : IPlugin
             }
             else
             {
-                response.Content = E2eeCaseDecryption.Decrypt(serviceProvider, response.Content, PayloadType.Note, parentReference);
+                response.Content = E2eeCaseDecryption.Decrypt(serviceProvider, response.Content, PayloadType.Note, parentReference, caseToken);
+                if (response.Content == null) return;
                 var caseNote = JsonConvert.DeserializeObject<CaseNote>(response.Content);
 
                 if (caseNote != null)
