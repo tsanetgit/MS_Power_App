@@ -27,6 +27,9 @@ public class CaseForm
     [JsonProperty("EscalationInstructions")]
     public string EscalationInstructions { get; set; }
 
+    [JsonProperty("submitterContactDetails", NullValueHandling = NullValueHandling.Ignore)]
+    public SubmitterContactDetails SubmitterContactDetails { get; set; }
+
     [JsonProperty("testSubmission")]
     public bool TestSubmission { get; set; }
 

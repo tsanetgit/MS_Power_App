@@ -283,7 +283,7 @@ async function displayDynamicForm(formDetails, formContext) {
         customerDataSections[section].forEach(field => {
             // Check if there's a mapped value for this field
             const mappedValue = incidentMappedData[field.label] || incidentMappedData[`field_${field.fieldId}`];
-            if (mappedValue !== undefined && mappedValue !== null && mappedValue !== "") {
+            if (field.type.toLowerCase() !== "hidden" && mappedValue !== undefined && mappedValue !== null && mappedValue !== "") {
                 field.value = mappedValue;
             }
 
@@ -515,9 +515,12 @@ function createTextAreaInput(label, value, name, isReadOnly, isRequired) {
 
 // Helper function for dynamically creating fields based on Type
 function createFieldFromMetadata(field) {
-    // Check if field type is "hidden" - if so, don't create a field on the form
     if (field.type && field.type.toLowerCase() === "hidden") {
-        return null; // Return null to indicate no field should be added
+        const input = document.createElement("input");
+        input.type = "hidden";
+        input.name = `field_${field.fieldId}`;
+        input.value = field.value ?? "";
+        return input;
     }
 
     const fieldGroup = document.createElement("div");
@@ -844,12 +847,13 @@ async function buildFormObject(formDetails, formContext) {
 
     // For customer fields, update the current values from the form inputs
     cleanedObject.customFields.forEach(data => {
-        const fieldElement = webresourceContent.querySelector(`[name*="field_${data.fieldId}"]`);
+        const fieldSelector = `[name="field_${data.fieldId}"], [name^="field_${data.fieldId}-"]`;
+        const fieldElement = webresourceContent.querySelector(fieldSelector);
 
         if (fieldElement) {
             if (fieldElement.tagName === "SELECT" && fieldElement.getAttribute("data-tierselect") === "true") {
                 // Get the value from the most child optionset
-                const tierSelectElements = webresourceContent.querySelectorAll(`[name^="field_${data.fieldId}"]`);
+                const tierSelectElements = webresourceContent.querySelectorAll(fieldSelector);
                 data.value = Array.from(tierSelectElements).map(el => el.value).join(' : ');
 
             } else if (fieldElement.tagName === "SELECT") {

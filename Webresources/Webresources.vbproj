@@ -101,6 +101,7 @@
     <Content Include="JavaScripts\CaseTSAButtons.js" />
     <Content Include="JavaScripts\CommonIntegration.js" />
     <Content Include="JavaScripts\CommonScripts.js" />
+    <Content Include="Tests\CaseTSA.test.js" />
     <Content Include="Web.config" />
   </ItemGroup>
   <ItemGroup>
