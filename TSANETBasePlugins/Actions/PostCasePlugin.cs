@@ -56,7 +56,8 @@ public class PostCasePlugin : IPlugin
         }
         else if (!response.IsError)
         {
-            caseResponseJson = E2eeCaseDecryption.Decrypt(serviceProvider, caseResponseJson);
+            E2eeVerifiedPayload verified = E2eeCaseDecryption.Decrypt(serviceProvider, caseResponseJson);
+            caseResponseJson = verified?.PayloadJson;
             if (caseResponseJson == null)
             {
                 context.OutputParameters["IsError"] = true;

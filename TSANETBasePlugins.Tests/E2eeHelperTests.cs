@@ -5,6 +5,7 @@ using Newtonsoft.Json.Linq;
 using System;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using PluginAsm::TSANETBasePlugins.E2ee;
 
 namespace TSANETBasePlugins.Tests
@@ -102,6 +103,111 @@ namespace TSANETBasePlugins.Tests
             return _alice.Encryptor().Encrypt(PayloadType.CollaborationRequest, CaseJson, EncCtx(cid));
         }
 
+        private DecryptResult DecryptBound(PayloadType type, string payload, string parent, string own,
+            Party reader, Func<string, string, bool, string> keyResolver)
+        {
+            var method = typeof(E2eeCaseDecryption).GetMethod("DecryptWithCounterpart", BindingFlags.NonPublic | BindingFlags.Static);
+            object[] args = { type, payload, "S-1", own, parent, null,
+                new Func<E2eePayloadDecryptor>(() => reader.Decryptor()), keyResolver, null, null };
+            return (DecryptResult)method.Invoke(null, args);
+        }
+
+        private JObject BoundCase()
+        {
+            EncryptionContext context = EncCtx();
+            context.Iss = "11";
+            context.Aud = "22";
+            var payload = JObject.Parse(ToIncomingShape(_alice.Encryptor().Encrypt(
+                PayloadType.CollaborationRequest, CaseJson, context).PayloadJson));
+            payload["submitCompanyId"] = 11;
+            payload["receiveCompanyId"] = 22;
+            return payload;
+        }
+
+        [TestMethod]
+        public void CaseBinding_ExpectedSenderVerifiesAndUnexpectedValidSignerIsRejectedBeforeKeyLookup()
+        {
+            JObject payload = BoundCase();
+            string json = payload.ToString();
+            int lookups = 0;
+            Func<string, string, bool, string> resolver = (counterpart, kid, isOwn) =>
+            {
+                lookups++;
+                Assert.AreEqual("11", counterpart);
+                Assert.IsFalse(isOwn);
+                return _alice.SigningJwk();
+            };
+            DecryptResult result = DecryptBound(PayloadType.CollaborationRequest, json, json, "22", _bob, resolver);
+            Assert.AreEqual(DecryptStatus.Ok, result.Status);
+            Assert.AreEqual(1, lookups);
+
+            var mallory = new Party("mallory");
+            payload["manifest"] = mallory.Forge((string)payload["manifest"], claims => claims["iss"] = "33");
+            json = payload.ToString();
+            DecryptionContext attackerContext = BobCtx();
+            attackerContext.OwnCompanyId = "22";
+            attackerContext.CounterpartCompanyId = "33";
+            attackerContext.SenderSigningKeyJwk = mallory.SigningJwk(_alice.SigningKid);
+            Assert.AreEqual(DecryptStatus.Ok, _bob.Decryptor().Decrypt(PayloadType.CollaborationRequest, json, attackerContext).Status);
+            result = DecryptBound(PayloadType.CollaborationRequest, json, json, "22", _bob, resolver);
+            Assert.AreEqual(DecryptStatus.BindingMismatch, result.Status);
+            Assert.AreEqual("Manifest iss '33' is not the case counterpart '11'", result.ErrorDetail);
+            Assert.AreEqual(1, lookups);
+        }
+
+        [TestMethod]
+        public void CaseBinding_OwnCompanyMustBeOneOfTheCaseParties()
+        {
+            JObject payload = BoundCase();
+            payload["receiveCompanyId"] = 33;
+            string json = payload.ToString();
+            DecryptResult result = DecryptBound(PayloadType.CollaborationRequest, json, json, "22", _bob,
+                (counterpart, kid, isOwn) => { throw new AssertFailedException("Key lookup must not occur."); });
+            Assert.AreEqual(DecryptStatus.BindingMismatch, result.Status);
+
+            payload["manifest"] = "malformed";
+            json = payload.ToString();
+            result = DecryptBound(PayloadType.CollaborationRequest, json, json, "22", _bob,
+                (counterpart, kid, isOwn) => { throw new AssertFailedException("Key lookup must not occur."); });
+            Assert.AreEqual(DecryptStatus.BindingMismatch, result.Status);
+        }
+
+        [DataTestMethod]
+        [DataRow(false, DecryptStatus.Ok)]
+        [DataRow(true, DecryptStatus.BindingMismatch)]
+        public void CaseBinding_OwnEchoMustNameCaseCounterpartAsAudience(bool wrongAudience, DecryptStatus expected)
+        {
+            JObject payload = BoundCase();
+            if (wrongAudience)
+                payload["manifest"] = _alice.Forge((string)payload["manifest"], claims => claims["aud"] = "33");
+            string json = payload.ToString();
+            DecryptResult result = DecryptBound(PayloadType.CollaborationRequest, json, json, "11", _alice,
+                (counterpart, kid, isOwn) =>
+                {
+                    Assert.AreEqual("22", counterpart);
+                    Assert.IsTrue(isOwn);
+                    return _alice.SigningJwk();
+                });
+            Assert.AreEqual(expected, result.Status);
+        }
+
+        [TestMethod]
+        public void CaseBinding_EmbeddedNoteUsesParentParties()
+        {
+            EncryptionContext context = EncCtx();
+            context.Iss = "11";
+            context.Aud = "22";
+            string note = _alice.Encryptor().Encrypt(PayloadType.Note, NoteJson, context).PayloadJson;
+            string parent = "{\"submitCompanyId\":11,\"receiveCompanyId\":22}";
+            DecryptResult result = DecryptBound(PayloadType.Note, note, parent, "22", _bob,
+                (counterpart, kid, isOwn) =>
+                {
+                    Assert.AreEqual("11", counterpart);
+                    return _alice.SigningJwk();
+                });
+            Assert.AreEqual(DecryptStatus.Ok, result.Status);
+        }
+
         // ---- round trips ----
 
         [TestMethod]
@@ -127,6 +233,48 @@ namespace TSANETBasePlugins.Tests
             Assert.AreEqual("cf-one", (string)plain["customFields"][0]["value"]);
             Assert.AreEqual("cf-two", (string)plain["customFields"][1]["value"]);
             Assert.AreEqual(JTokenType.Null, plain["customFields"][2]["value"].Type);
+        }
+
+        [TestMethod]
+        public void VerifiedResponse_ExposesSignedMetadataForCaseAndNestedNote()
+        {
+            EncryptResult encryptedCase = EncryptCase();
+            EncryptResult encryptedNote = _alice.Encryptor().Encrypt(PayloadType.Note, NoteJson, EncCtx());
+            JObject parent = JObject.Parse(ToIncomingShape(encryptedCase.PayloadJson));
+            JObject note = JObject.Parse(encryptedNote.PayloadJson);
+            note["id"] = 42;
+            parent["caseNotes"] = new JArray(note);
+            E2eeVerifiedPayload result = E2eeCaseDecryption.DecryptVerified(parent.ToString(), PayloadType.CollaborationRequest, null,
+                (type, json, reference) => _bob.Decryptor().Decrypt(type, json, BobCtx()));
+            Assert.AreEqual(encryptedCase.Jti, result.Case.Jti);
+            Assert.AreEqual(encryptedCase.ManifestDigest, result.Case.ManifestDigest);
+            Assert.AreEqual((string)parent["manifest"], result.Case.Manifest);
+            Assert.AreEqual(encryptedNote.Jti, result.Notes["42"].Jti);
+            Assert.AreEqual(encryptedNote.ManifestDigest, result.Notes["42"].ManifestDigest);
+            Assert.AreEqual((string)note["manifest"], result.Notes["42"].Manifest);
+            Assert.AreEqual("Note desc", (string)JObject.Parse(result.PayloadJson)["caseNotes"][0]["description"]);
+
+            E2eeVerifiedPayload standalone = E2eeCaseDecryption.DecryptVerified(note.ToString(), PayloadType.Note, "S-1",
+                (type, json, reference) => _bob.Decryptor().Decrypt(type, json, BobCtx()));
+            Assert.AreEqual(encryptedNote.Jti, standalone.Case.Jti);
+            Assert.AreEqual(encryptedNote.ManifestDigest, standalone.Case.ManifestDigest);
+            Assert.AreEqual(0, standalone.Notes.Count);
+        }
+
+        [TestMethod]
+        public void VerifiedNotes_NormalizeIdsAndRejectMixedDuplicateIds()
+        {
+            EncryptResult encrypted = _alice.Encryptor().Encrypt(PayloadType.Note, NoteJson, EncCtx());
+            JObject note = JObject.Parse(encrypted.PayloadJson);
+            note["id"] = "042";
+            var parent = new JObject { ["submitterCaseNumber"] = "S-1", ["caseNotes"] = new JArray(note) };
+            E2eeVerifiedPayload result = E2eeCaseDecryption.DecryptVerified(parent.ToString(), PayloadType.CollaborationRequest, null,
+                (type, json, reference) => _bob.Decryptor().Decrypt(type, json, BobCtx()));
+            Assert.IsTrue(result.Notes.ContainsKey("42"));
+            ((JArray)parent["caseNotes"]).Add(new JObject { ["id"] = 42, ["summary"] = "plain" });
+            Assert.ThrowsException<InvalidPluginExecutionException>(() => E2eeCaseDecryption.DecryptVerified(
+                parent.ToString(), PayloadType.CollaborationRequest, null,
+                (type, json, reference) => _bob.Decryptor().Decrypt(type, json, BobCtx())));
         }
 
         [TestMethod]

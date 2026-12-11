@@ -108,7 +108,10 @@ public class PostCaseResponseOnCreatePlugin : IPlugin
                     }
                     else
                     {
-                        string verifiedResponse = E2eeCaseDecryption.Decrypt(serviceProvider, response.Content, caseToken: caseToken);
+                        E2eeVerifiedPayload verified = E2eeCaseDecryption.Decrypt(serviceProvider, response.Content, caseToken: caseToken);
+                        if (verified == null) return;
+                        var commonCasePlugin = new CommonCasePlugin();
+                        string verifiedResponse = commonCasePlugin.ProcessCaseResponse(service, tracingService, verified.PayloadJson, tsanetcaseRef.Id, commonIntegration, accessToken, caseToken: caseToken, verified: verified);
                         if (verifiedResponse == null) return;
 
                         var caseResponse = JsonConvert.DeserializeObject<Case>(verifiedResponse);
@@ -125,9 +128,6 @@ public class PostCaseResponseOnCreatePlugin : IPlugin
                             tsanetcase["ap_submittercasenumber"] = caseNumber;
                             service.Update(tsanetcase);
                         }
-
-                        var commonCasePlugin = new CommonCasePlugin();
-                        commonCasePlugin.ProcessCaseResponse(service, tracingService, verifiedResponse, tsanetcaseRef.Id, commonIntegration, accessToken);
                     }
                 }
             }

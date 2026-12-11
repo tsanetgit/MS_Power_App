@@ -59,7 +59,8 @@ public class PostCaseNotePlugin : IPlugin
             ApiResponse response = commonIntegration.PostCaseNote(caseToken, noteDetails, accessToken).Result;
             if (!response.IsError)
             {
-                response.Content = E2eeCaseDecryption.Decrypt(serviceProvider, response.Content, PayloadType.Note, parentReference, caseToken);
+                E2eeVerifiedPayload verified = E2eeCaseDecryption.Decrypt(serviceProvider, response.Content, PayloadType.Note, parentReference, caseToken, recipientCompanyId);
+                response.Content = verified?.PayloadJson;
                 if (response.Content == null)
                 {
                     response.IsError = true;

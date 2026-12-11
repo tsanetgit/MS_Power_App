@@ -37,7 +37,10 @@ E2EE helpers, then verify/decrypt successful standalone note responses.
 `CommonIntegrationPlugin.PostCaseNote` only posts the prepared JSON and returns
 the API response; it does not resolve the parent or perform encryption/decryption.
 Every item in a collaboration response's `caseNotes` array is independently
-verified and decrypted before being returned or saved.
+verified and decrypted before being returned or saved. The expected counterpart
+comes from the case's submitter and receiver IDs (or the stored parent case for a
+standalone note); the manifest sender must be that counterpart or the local company.
+Counterpart signing keys are looked up only for the expected counterpart.
 Encrypted notes are processed even when the parent is plaintext; mixed arrays
 and notes from either participant are supported. Plaintext notes remain unchanged.
 A failed verification or decryption stops response processing and creates an
@@ -47,9 +50,16 @@ be accessible only to authorized users. Invalid envelopes and configuration erro
 still fail the operation. Decrypted payload content is not written to tracing.
 
 Deploy the updated base solution's `ap_log` column (maximum length 1,048,576)
-before deploying the plugin. Log creation failures are reported rather than silently
-ignored; logs created inside a Dataverse transaction are rolled back if that
-transaction later fails.
+and the `ap_jti` (text, 64, indexed), `ap_manifest` (multiline, 10,000), and
+`ap_manifestdigest` (text, 64) columns on both `ap_tsanetcase` and `ap_tsanetnote`
+before deploying the plugin. Verified encrypted records store this metadata and
+reject reused jtis or changed manifests; refreshes retain protected content while
+updating operational fields. Existing records without a jti adopt the metadata
+without replacing their protected content. Plaintext retains the legacy behavior;
+no `iat` freshness check is applied. These lookups are not an atomic uniqueness
+constraint, so concurrent first deliveries must be serialized to prevent duplicates.
+Log creation failures are reported rather than silently ignored; logs created inside
+a Dataverse transaction are rolled back if that transaction later fails.
 
 Configuration reads use the SYSTEM-context service, which requires an enabled
 SYSTEM user with `accessmode` 3. Encryption uses the existing `encryptedRecipient`,

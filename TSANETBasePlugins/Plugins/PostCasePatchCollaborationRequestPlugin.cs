@@ -135,10 +135,10 @@ public class PostCasePatchCollaborationRequestPlugin : IPlugin
             }
             else
             {
-                Entity updateTsaCase = new Entity(tsacase.LogicalName);
-                updateTsaCase.Id = tsacase.Id;
-                updateTsaCase["ap_formjson"] = response.Content;
-                service.Update(updateTsaCase);
+                var commonCasePlugin = new CommonCasePlugin();
+                string verifiedResponse = commonCasePlugin.ProcessCaseResponse(service, tracingService, response.Content,
+                    tsacase.Id, commonIntegration, accessToken, serviceProvider, caseToken);
+                if (verifiedResponse == null) return;
 
                 tracingService.Trace("PatchCollaborationRequestPlugin: Successfully updated collaboration request");
             }

@@ -158,7 +158,8 @@ public class CasePatchCollaborationRequestPlugin : IPlugin
                 string verifiedResponse = commonCasePlugin.ProcessCaseResponse(service, tracingService, response.Content, entity.Id, commonIntegration, accessToken, serviceProvider, caseToken);
                 if (verifiedResponse == null) return;
 
-                entity["ap_formjson"] = verifiedResponse;
+                entity["ap_formjson"] = service.Retrieve("ap_tsanetcase", entity.Id, new ColumnSet("ap_formjson"))
+                    .GetAttributeValue<string>("ap_formjson");
                 tracingService.Trace("PatchCollaborationRequestPlugin: Successfully updated collaboration request");
             }
         }

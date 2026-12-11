@@ -2,26 +2,29 @@ using Microsoft.Crm.Sdk.Messages;
 using Microsoft.Xrm.Sdk;
 using Microsoft.Xrm.Sdk.Query;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using TSANETBasePlugins.E2ee;
 
 public class CommonCasePlugin
 {
     public const string VerificationFailureResponse = "{\"message\":\"The response could not be verified or decrypted. See the TSANET log for details.\"}";
 
-    public string ProcessCaseResponse(IOrganizationService service, ITracingService tracingService, string caseResponseJson, Guid? tsanetcaseId, CommonIntegrationPlugin integrationPlugin, string accessToken, IServiceProvider serviceProvider = null, string caseToken = null)
+    public string ProcessCaseResponse(IOrganizationService service, ITracingService tracingService, string caseResponseJson, Guid? tsanetcaseId, CommonIntegrationPlugin integrationPlugin, string accessToken, IServiceProvider serviceProvider = null, string caseToken = null, E2eeVerifiedPayload verified = null)
     {
         try
         {
 
             tracingService.Trace("Starting to process case response JSON");
 
-            if (serviceProvider != null)
+            if (serviceProvider != null && verified == null)
             {
-                caseResponseJson = TSANETBasePlugins.E2ee.E2eeCaseDecryption.Decrypt(serviceProvider, caseResponseJson, caseToken: caseToken);
-                if (caseResponseJson == null) return null;
+                verified = E2eeCaseDecryption.Decrypt(serviceProvider, caseResponseJson, caseToken: caseToken);
+                if (verified == null) return null;
             }
+            if (verified != null) caseResponseJson = verified.PayloadJson;
 
             // Deserialize the case response JSON
             var caseResponse = JsonConvert.DeserializeObject<Case>(caseResponseJson);
@@ -29,6 +32,35 @@ public class CommonCasePlugin
             if (caseResponse == null)
             {
                 throw new InvalidPluginExecutionException("Failed to deserialize case response JSON.");
+            }
+
+            VerificationInfo caseInfo = verified?.Case;
+            JtiCheckResult caseCheck = JtiGuard.Check(service, "ap_tsanetcase", "ap_tsacasetoken", caseResponse.Token, caseInfo);
+            if (caseCheck.Decision == JtiDecision.Reject)
+            {
+                LogVerificationFailure(service, tracingService, caseResponse.Token, caseInfo, caseCheck.Reason);
+                return null;
+            }
+            if (caseInfo != null && tsanetcaseId.HasValue)
+            {
+                if (caseCheck.Existing != null && caseCheck.Existing.Id != tsanetcaseId.Value)
+                {
+                    LogVerificationFailure(service, tracingService, caseResponse.Token, caseInfo, "content changed under same id");
+                    return null;
+                }
+                if (caseCheck.Decision == JtiDecision.Create)
+                {
+                    Entity target = service.Retrieve("ap_tsanetcase", tsanetcaseId.Value, new ColumnSet("ap_tsacasetoken", "ap_jti"));
+                    string targetToken = target.GetAttributeValue<string>("ap_tsacasetoken");
+                    if (!string.IsNullOrWhiteSpace(target.GetAttributeValue<string>("ap_jti")) ||
+                        (!string.IsNullOrWhiteSpace(targetToken) && targetToken != caseResponse.Token))
+                    {
+                        LogVerificationFailure(service, tracingService, caseResponse.Token, caseInfo, "content changed under same id");
+                        return null;
+                    }
+                    caseCheck.Decision = JtiDecision.UpdateNonProtected;
+                    caseCheck.Existing = target;
+                }
             }
 
             if (integrationPlugin == null || string.IsNullOrWhiteSpace(accessToken))
@@ -53,7 +85,9 @@ public class CommonCasePlugin
 
             // Update the tsanetcase record with the JSON content
             Entity tsanetcase = new Entity("ap_tsanetcase");
-            tsanetcase["ap_formjson"] = caseResponseJson;
+            tsanetcase["ap_formjson"] = caseCheck.Decision == JtiDecision.UpdateNonProtected
+                ? PreserveCaseFields(service, caseCheck.Existing.Id, caseResponseJson) : caseResponseJson;
+            JtiGuard.Store(tsanetcase, caseInfo);
             tsanetcase["ap_companyname"] = caseResponse.SubmitCompanyName;
             tsanetcase["ap_companycode"] = caseResponse.SubmitCompanyId;
             tsanetcase["ap_name"] = caseResponse.Id.ToString();
@@ -64,8 +98,8 @@ public class CommonCasePlugin
             tsanetcase["ap_direction"] = new OptionSetValue(direction);
 
             // Find existing case by token
-            Guid? existingId = tsanetcaseId;
-            if (!existingId.HasValue && !string.IsNullOrEmpty(caseResponse.Token))
+            Guid? existingId = caseCheck.Existing?.Id ?? tsanetcaseId;
+            if (caseCheck.Decision == JtiDecision.Legacy && !existingId.HasValue && !string.IsNullOrEmpty(caseResponse.Token))
             {
                 var tokenQuery = new QueryExpression("ap_tsanetcase");
                 tokenQuery.ColumnSet = new ColumnSet("ap_tsanetcaseid");
@@ -95,7 +129,7 @@ public class CommonCasePlugin
             UpdateCaseStatus(service, tracingService, tsanetcaseId.Value, caseResponse.Status);
 
             // Process case notes
-            ProcessCaseNotes(service, tracingService, caseResponse.CaseNotes, tsanetcaseId.Value);
+            ProcessCaseNotes(service, tracingService, caseResponse.CaseNotes, tsanetcaseId.Value, caseResponse.Token, verified?.Notes);
             tracingService.Trace("Processed case notes");
 
             // Process case responses
@@ -158,7 +192,7 @@ public class CommonCasePlugin
         tracingService.Trace($"Case status set to '{status}'");
     }
 
-    private void ProcessCaseNotes(IOrganizationService service, ITracingService tracingService, List<CaseNote> caseNotes, Guid tsanetcaseId)
+    public void ProcessCaseNotes(IOrganizationService service, ITracingService tracingService, List<CaseNote> caseNotes, Guid tsanetcaseId, string caseToken, Dictionary<string, VerificationInfo> verifiedNotes)
     {
         if (caseNotes == null || caseNotes.Count == 0)
         {
@@ -170,15 +204,27 @@ public class CommonCasePlugin
         {
             tracingService.Trace($"Processing case note: {note.Id}");
             
-            // Check if the note exists using alternate key (ap_tsanotecode)
-            var query = new QueryExpression("ap_tsanetnote");
-            query.ColumnSet = new ColumnSet("ap_tsanetnoteid");
-            query.Criteria.AddCondition("ap_tsanotecode", ConditionOperator.Equal, note.Id.ToString());
-            
-            var existingNotes = service.RetrieveMultiple(query);
-            
+            string noteId = note.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            VerificationInfo info = null;
+            verifiedNotes?.TryGetValue(noteId, out info);
+            JtiCheckResult check = JtiGuard.Check(service, "ap_tsanetnote", "ap_tsanotecode", noteId, info);
+            if (check.Decision == JtiDecision.Reject)
+            {
+                LogVerificationFailure(service, tracingService, caseToken, info, check.Reason);
+                continue;
+            }
+            Entity existing = check.Existing;
+            if (check.Decision == JtiDecision.Legacy)
+            {
+                var query = new QueryExpression("ap_tsanetnote");
+                query.ColumnSet = new ColumnSet("ap_tsanetnoteid");
+                query.Criteria.AddCondition("ap_tsanotecode", ConditionOperator.Equal, noteId);
+                var existingNotes = service.RetrieveMultiple(query);
+                if (existingNotes.Entities.Count > 0) existing = existingNotes.Entities[0];
+            }
+
             Entity noteEntity;
-            bool isNew = existingNotes.Entities.Count == 0;
+            bool isNew = existing == null;
             OptionSetValue noteType = GetCaseNoteTypeValue(note.Type?.Code);
 
             if (isNew)
@@ -195,7 +241,8 @@ public class CommonCasePlugin
                 noteEntity["ap_creatorname"] = note.CreatorName;
                 noteEntity["ap_type"] = noteType;
                 noteEntity["ap_source"] = new OptionSetValue(120950001); // External source
-                noteEntity["ap_tsanotecode"] = note.Id.ToString();
+                noteEntity["ap_tsanotecode"] = noteId;
+                JtiGuard.Store(noteEntity, info);
 
                 if (note.CreatedAt != DateTime.MinValue)
                 {
@@ -208,11 +255,14 @@ public class CommonCasePlugin
             }
             else
             {
-                noteEntity = existingNotes.Entities[0];
-                // Set note properties
-                noteEntity["ap_name"] = note.Summary;
+                noteEntity = new Entity("ap_tsanetnote", existing.Id);
+                if (check.Decision == JtiDecision.Legacy)
+                {
+                    noteEntity["ap_name"] = note.Summary;
+                    noteEntity["ap_description"] = note.Description;
+                }
+                JtiGuard.Store(noteEntity, info);
                 noteEntity["ap_priority"] = GetPriorityValue(note.Priority);
-                noteEntity["ap_description"] = note.Description;
                 noteEntity["ap_companyname"] = note.CompanyName;
                 noteEntity["ap_creatoremail"] = note.CreatorEmail;
                 noteEntity["ap_creatorname"] = note.CreatorName;
@@ -222,6 +272,23 @@ public class CommonCasePlugin
                 tracingService.Trace($"Existing note with ID: {note.Id}");
             }
         }
+    }
+
+    private void LogVerificationFailure(IOrganizationService service, ITracingService tracing, string caseToken, VerificationInfo info, string reason)
+    {
+        LogError(service, tracing, "Verification failed", null,
+            "Case Token: " + caseToken + Environment.NewLine + "Error: " + reason + Environment.NewLine + "jti: " + info.Jti);
+    }
+
+    private static string PreserveCaseFields(IOrganizationService service, Guid id, string incomingJson)
+    {
+        Entity existing = service.Retrieve("ap_tsanetcase", id, new ColumnSet("ap_formjson"));
+        string existingJson = existing.GetAttributeValue<string>("ap_formjson");
+        if (string.IsNullOrWhiteSpace(existingJson)) return incomingJson;
+        JObject previous = JObject.Parse(existingJson);
+        JObject incoming = JObject.Parse(incomingJson);
+        PayloadFieldMap.PreserveCaseFields(previous, incoming);
+        return incoming.ToString(Formatting.None);
     }
 
     private void ProcessCaseResponses(IOrganizationService service, ITracingService tracingService, List<CaseResponse> caseResponses, Guid tsanetcaseId, Case caseData)

@@ -50,6 +50,23 @@ namespace TSANETBasePlugins.E2ee
         private const string OutgoingCustomFieldIdProperty = "fieldId";
         private const string IncomingCustomFieldIdProperty = "id";
 
+        public static void PreserveCaseFields(JObject previous, JObject incoming)
+        {
+            foreach (string field in CollaborationRequestFields)
+            {
+                CopyProperty(previous, incoming, field);
+                CopyProperty(previous, incoming, field == "problemSummary" ? "summary" : "description");
+            }
+            CopyProperty(previous, incoming, CustomFieldsArray);
+        }
+
+        private static void CopyProperty(JObject previous, JObject incoming, string name)
+        {
+            JToken value = previous[name];
+            if (value == null) incoming.Remove(name);
+            else incoming[name] = value.DeepClone();
+        }
+
         /// <summary>Returns the non-null protected fields present in the payload.</summary>
         public static List<ProtectedField> Enumerate(JObject payload, PayloadType type, PayloadDirection direction)
         {

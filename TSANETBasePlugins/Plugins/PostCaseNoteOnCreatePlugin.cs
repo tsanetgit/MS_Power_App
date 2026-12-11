@@ -106,15 +106,25 @@ public class PostCaseNoteOnCreatePlugin : IPlugin
             }
             else
             {
-                response.Content = E2eeCaseDecryption.Decrypt(serviceProvider, response.Content, PayloadType.Note, parentReference, caseToken);
-                if (response.Content == null) return;
-                var caseNote = JsonConvert.DeserializeObject<CaseNote>(response.Content);
+                E2eeVerifiedPayload verified = E2eeCaseDecryption.Decrypt(serviceProvider, response.Content, PayloadType.Note, parentReference, caseToken, recipientCompanyId);
+                if (verified == null) return;
+                var caseNote = JsonConvert.DeserializeObject<CaseNote>(verified.PayloadJson);
 
                 if (caseNote != null)
                 {
+                    string connectId = caseNote.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    JtiCheckResult check = JtiGuard.Check(service, "ap_tsanetnote", "ap_tsanotecode", connectId, verified.Case);
+                    if (check.Decision == JtiDecision.Reject || (check.Existing != null && check.Existing.Id != entity.Id))
+                    {
+                        string reason = check.Reason ?? "content changed under same id";
+                        new CommonCasePlugin().LogError(service, tracingService, "Verification failed", null,
+                            "Case Token: " + caseToken + Environment.NewLine + "Error: " + reason + Environment.NewLine + "jti: " + verified.Case.Jti);
+                        return;
+                    }
                     Entity noteUpdate = new Entity(entity.LogicalName, entity.Id);
+                    JtiGuard.Store(noteUpdate, verified.Case);
                     // Update the ap_tsanotecode field with the caseNoteId
-                    noteUpdate["ap_tsanotecode"] = caseNote.Id.ToString();
+                    noteUpdate["ap_tsanotecode"] = connectId;
                     noteUpdate["ap_creatorname"] = caseNote.CreatorName;
                     noteUpdate["ap_creatoremail"] = caseNote.CreatorEmail;
                     noteUpdate["ap_companyname"] = caseNote.CompanyName;
